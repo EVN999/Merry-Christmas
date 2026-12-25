@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>คำอวยพรบนแผนที่ 3 มิติ ประเทศไทย</title>
+<link href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+html,body,#map{margin:0;height:100%;font-family:"Sarabun",Tahoma,sans-serif}
+#panel{position:absolute;top:10px;left:10px;max-width:270px;background:rgba(9,32,44,.9);color:#eef6f8;padding:12px 14px;border-radius:10px;font-size:13px}
+h1{font-size:18px;margin:0 0 6px;background:linear-gradient(90deg,#2ec4b6,#ffd166,#ef476f,#ffffff);-webkit-background-clip:text;background-clip:text;color:transparent}
+button{margin:6px 4px 0 0;padding:6px 10px;border:0;border-radius:6px;background:#ffd166;color:#09202c;cursor:pointer;font:inherit}
+input{width:100%}
+.bar{height:8px;border-radius:4px;margin-top:8px;background:linear-gradient(90deg,#2ec4b6,#ffd166,#ef476f,#fff)}
+#panel{z-index:2;text-align:center}
+#panel>:not(h1):not(#hint):not(#ctl){display:none}
+#hint{font-size:14px}
+#sky{z-index:1}
+.card{z-index:5}
+.card .maplibregl-popup-content{color:#3b1c1c;background:#fffaf0;border:5px solid #d62839;outline:3px solid #1f7a4d;border-radius:8px;text-align:center;padding:14px 18px}
+.card .ic{font-size:36px}
+.card h2{margin:4px 0;font-size:18px;color:#b1182b}
+.card p{margin:6px 0;font-size:15px;line-height:1.5}
+.card .maplibregl-popup-content{max-height:55vh;overflow-y:auto}
+.card img{width:100%;border-radius:6px;margin-top:6px}
+.card .msg{white-space:pre-wrap;border-top:1px dashed #d62839;margin-top:10px;padding-top:6px}
+dialog{width:min(320px,86vw);border:4px solid #d62839;border-radius:10px;background:#fffaf0;color:#3b1c1c}
+dialog textarea,dialog input{width:100%;box-sizing:border-box;margin:6px 0;font:inherit}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel">
+  <h1>Merry Christmas &amp; Happy New Year 2027</h1>
+  <div id="hint">คลิกที่บล็อกเพื่อสุ่มการ์ดอวยพร</div>
+  <div id="ctl"><button id="run">▶ Run</button><button id="stop">⏸ Stop</button><button id="tv">Top View</button><button id="snd">🎵 Music On</button><button id="add">📷 เพิ่มความทรงจำ</button></div>
+  <div id="stat">กำลังโหลดข้อมูลความสูง…</div>
+  <div class="bar"></div>
+  <div>สีตามความสูง 0 ถึง 1,500+ ม.</div>
+  <label>ขยายความสูงแท่ง <span id="xv">25</span> เท่า
+    <input id="ex" type="range" min="5" max="60" value="25"></label>
+  <button id="orbit">หยุดหมุน</button>
+  <button id="replay">พุ่งกระจายอีกครั้ง</button>
+  <button id="top">มองจากด้านบน</button>
+  <button id="geo">ดาวน์โหลด GeoJSON</button>
+  <button id="csv">ดาวน์โหลด CSV</button>
+</div>
+<script>
+if(!window.maplibregl)document.getElementById("stat").textContent="โหลดไลบรารีแผนที่ไม่ได้ กรุณาดาวน์โหลดไฟล์แล้วเปิดด้วย Chrome หรือ Edge";
+</script>
+<script>
+// ฟอนต์จุด 5x7 (แต่ละเลขคือหนึ่งแถว)
+const F={A:[14,17,17,31,17,17,17],C:[14,17,16,16,16,17,14],D:[30,17,17,17,17,17,30],E:[31,16,16,30,16,16,31],H:[17,17,17,31,17,17,17],I:[31,4,4,4,4,4,31],M:[17,27,21,21,17,17,17],N:[17,25,21,19,17,17,17],O:[14,17,17,17,17,17,14],P:[30,17,17,30,16,16,16],R:[30,17,17,30,20,18,17],S:[15,16,16,14,1,1,30],T:[31,4,4,4,4,4,4],V:[17,17,17,17,17,10,4],W:[17,17,17,21,21,21,10],Y:[17,17,10,4,4,4,4],"!":[4,4,4,4,4,0,4]};
+const LINES=["MERRY","CHRISTMAS","AND HAPPY","NEW YEAR","TO","EVERYONE!"];
+const DX=0.12,DY=0.132,CX=101.6,TOP=19.6;
+const pts=[];
+LINES.forEach((t,l)=>{
+  const w=t.length*6-1;
+  [...t].forEach((ch,i)=>(F[ch]||[]).forEach((row,y)=>{
+    for(let x=0;x<5;x++) if(row>>(4-x)&1)
+      pts.push({lon:+(CX+(i*6+x-w/2)*DX).toFixed(5),lat:+(TOP-(l*9+y)*DY).toFixed(5),line:t,elev:null});
+  }));
+});
+
+// ความสูงจาก Terrain Tiles (Terrarium)
+const DEM="https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
+const Z=9,cache={};
+function tile(x,y){
+  return cache[x+"_"+y]||=new Promise(res=>{
+    const im=new Image();im.crossOrigin="anonymous";
+    im.onload=()=>{const c=document.createElement("canvas");c.width=c.height=256;
+      const g=c.getContext("2d",{willReadFrequently:true});g.drawImage(im,0,0);res(g.getImageData(0,0,256,256).data)};
+    im.onerror=()=>res(null);
+    im.src=DEM.replace("{z}",Z).replace("{x}",x).replace("{y}",y);
+  });
+}
+async function loadElev(p){
+  const n=2**Z,r=p.lat*Math.PI/180;
+  const fx=(p.lon+180)/360*n,fy=(1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*n;
+  const d=await tile(Math.floor(fx),Math.floor(fy));
+  if(!d)return;
+  const k=(Math.floor(fy%1*256)*256+Math.floor(fx%1*256))*4;
+  p.elev=Math.round(d[k]*256+d[k+1]+d[k+2]/256-32768);
+}
+
+const map=new maplibregl.Map({container:"map",center:[101.4,13.6],zoom:5.9,pitch:55,maxPitch:75,
+  style:{version:8,sources:{
+    img:{type:"raster",tileSize:256,tiles:["https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"],maxzoom:16,attribution:"© Esri"},
+    dem:{type:"raster-dem",tileSize:256,encoding:"terrarium",tiles:[DEM],maxzoom:12,attribution:"Terrain Tiles (AWS Open Data)"}},
+  layers:[{id:"img",type:"raster",source:"img"}],
+  terrain:{source:"dem",exaggeration:6}}});
+map.addControl(new maplibregl.NavigationControl());
+
+let ex=25,start=0,orbit=true,last=0;
+// ช่วงที่ 1 พุ่งขึ้นจากจุดปล่อย ช่วงที่ 2 แตกกระจายไปยังตำแหน่งตัวอักษร
+const O={lon:101.3,lat:15.5},RISE=1200,FLY=2200,PEAK=160000,LOOP=14000;
+function data(now){
+  const el=now-start;
+  return {type:"FeatureCollection",features:pts.map((p,i)=>{
+    const e=Math.max(0,p.elev||0),full=3000+e*ex;
+    let lon,lat,base=0,h,a=DX*0.46,b=DY*0.46;
+    if(el<RISE){ // จรวดพุ่งขึ้นพร้อมหาง
+      const tail=(i%24)/24,k=Math.max(0,el/RISE-tail*0.35);
+      lon=O.lon;lat=O.lat;base=PEAK*(1-(1-k)**2);h=base+9000;a*=1-tail*0.7;b*=1-tail*0.7;
+    }else{
+      const t=Math.min(1,Math.max(0,(el-RISE-(i%11)*40)/FLY)),q=1-(1-t)**3;
+      const spread=Math.sin(Math.PI*t)*(0.3+(i*37%100)/100);
+      lon=O.lon+(p.lon-O.lon)*q+Math.cos(i*2.4)*spread;
+      lat=O.lat+(p.lat-O.lat)*q+Math.sin(i*2.4)*spread;
+      base=PEAK*(1-t*t);
+      const wave=1+0.12*Math.sin(now/350-p.lon*2.5);
+      h=base+(t<1?7000:full*wave);
+    }
+    return {type:"Feature",properties:{i,elev:e,base,h,mine:window.mem&&window.mem[i]?1:0},
+      geometry:{type:"Polygon",coordinates:[[[lon-a,lat-b],[lon+a,lat-b],[lon+a,lat+b],[lon-a,lat+b],[lon-a,lat-b]]]}};
+  })};
+}
+let stopped=0; // เวลาที่กดหยุด (0 = กำลังรัน)
+function frame(now){
+  if(stopped){requestAnimationFrame(frame);return}
+  if(now-last>40){last=now;if(now-start>LOOP)start=now;map.getSource("pts").setData(data(now));
+    if(orbit&&!map.isEasing())map.setBearing(18*Math.sin((now-start)/6000));}
+  requestAnimationFrame(frame);
+}
+
+map.on("load",async()=>{
+  await Promise.all(pts.map(loadElev));
+  const ok=pts.filter(p=>p.elev!==null).map(p=>p.elev);
+  document.getElementById("stat").textContent=ok.length
+    ?`${pts.length} จุด, ต่ำสุด ${Math.min(...ok)} ม., สูงสุด ${Math.max(...ok)} ม. (คลิกที่จุดเพื่อเปิดการ์ด)`
+    :"โหลดข้อมูลความสูงไม่ได้ กรุณาตรวจสอบอินเทอร์เน็ต";
+  start=performance.now();
+  map.addSource("pts",{type:"geojson",data:data(start)});
+  map.addLayer({id:"pts",type:"fill-extrusion",source:"pts",paint:{
+    "fill-extrusion-height":["get","h"],"fill-extrusion-base":["get","base"],"fill-extrusion-opacity":0.95,
+    "fill-extrusion-color":["case",["==",["get","mine"],1],"#ff4fd8",["interpolate",["linear"],["get","elev"],0,"#2ec4b6",200,"#ffd166",600,"#ef476f",1500,"#ffffff"]]}});
+  map.on("click","pts",e=>{
+    const p=pts[e.features[0].properties.i];
+    openCard(e.features[0].properties.i);
+  });
+  requestAnimationFrame(frame);
+});
+
+const $=id=>document.getElementById(id);
+$("stop").onclick=()=>{if(!stopped){stopped=performance.now();window.paused=true;map.stop()}};
+function run(){
+  if(stopped){start+=performance.now()-stopped;stopped=0}
+  window.paused=false;
+}
+$("run").onclick=()=>{run();orbit=true;map.easeTo({center:[101.4,13.6],zoom:5.9,pitch:55,duration:800})};
+$("tv").onclick=()=>{orbit=false;map.easeTo({pitch:0,bearing:0,center:[101.5,16],zoom:5.8})};
+
+// การ์ดอวยพร: เลือกภาษาตามภาษาเบราว์เซอร์ของผู้อ่าน (ไทย ญี่ปุ่น ที่เหลือเป็นอังกฤษ)
+const nav=(navigator.language||"en").toLowerCase();
+const L=nav.startsWith("th")?"th":nav.startsWith("ja")?"ja":"en";
+const T={
+th:{hint:"คลิกที่บล็อกเพื่อสุ่มการ์ดอวยพร",hi:["สุขสันต์วันคริสต์มาส","สวัสดีปีใหม่","ส่งความสุขถึงคุณ","ของขวัญจากซานต้า"],
+ wish:["ขอให้สุขภาพแข็งแรงตลอดปี","ขอให้การงานราบรื่นและก้าวหน้า","ขอให้มีเงินทองไหลมาเทมา","ขอให้ครอบครัวอบอุ่นพร้อมหน้า","ขอให้ทุกความตั้งใจสำเร็จ","ขอให้มีรอยยิ้มได้ทุกวัน","ขอให้โชคดีเข้ามาไม่ขาดสาย","ขอให้ได้เดินทางไปในที่ที่ฝัน"],
+ end:["ตลอดปี 2570","ตั้งแต่วันแรกของปี","ทั้งคุณและคนที่คุณรัก","อย่างที่หัวใจหวังไว้","มากกว่าปีที่ผ่านมา"]},
+en:{hint:"Click a block for a surprise greeting card",hi:["Merry Christmas","Happy New Year","Season’s Greetings","A gift from Santa"],
+ wish:["Wishing you good health","May your work go smoothly","May prosperity find you","Warm days with your family","May your plans come true","Wishing you daily smiles","May good luck follow you","May you travel somewhere wonderful"],
+ end:["all through 2027","from the very first day","for you and your loved ones","just as your heart hopes","even more than last year"]},
+ja:{hint:"ブロックをクリックするとカードが出ます",hi:["メリークリスマス","よいお年を","季節のご挨拶","サンタからの贈り物"],
+ wish:["健康に恵まれますように","お仕事が順調に進みますように","豊かな一年になりますように","ご家族と温かく過ごせますように","願いがかないますように","毎日笑顔でいられますように","幸運が訪れますように","素敵な旅ができますように"],
+ end:["2027年も心から願っています","新しい年の初日から","あなたと大切な人へ","心に描くとおりに","去年よりもっと"]}};
+document.documentElement.lang=L;
+$("hint").textContent=T[L].hint;
+const pick=a=>a[Math.floor(Math.random()*a.length)];
+function openCard(i){
+  const p=pts[i],c=T[L];
+  const text=L==="ja"?`${pick(c.end)}<br>${pick(c.wish)}`:`${pick(c.wish)}<br>${pick(c.end)}`;
+  const el=document.createElement("div");
+  el.innerHTML=`<div class="ic">${pick(["🎄","🎅","🦌","⛄","🎁","⭐","🔔","❄️"])}</div><h2>${pick(c.hi)}</h2><p>${text}</p>`;
+  const pop=new maplibregl.Popup({maxWidth:"300px",className:"card"}).setLngLat([p.lon,p.lat]).setDOMContent(el).addTo(map);
+  decorate(el,i,pop);
+}
+$("ex").oninput=e=>{ex=+e.target.value;$("xv").textContent=ex};
+$("orbit").onclick=()=>{orbit=!orbit;$("orbit").textContent=orbit?"หยุดหมุน":"หมุนต่อ"};
+$("replay").onclick=()=>start=performance.now();
+$("top").onclick=()=>{orbit=false;$("orbit").textContent="หมุนต่อ";map.easeTo({pitch:0,bearing:0,center:[101.5,16],zoom:5.8})};
+function save(name,text){
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text]));a.download=name;a.click();
+}
+$("geo").onclick=()=>save("greeting_points.geojson",JSON.stringify({type:"FeatureCollection",features:pts.map((p,i)=>({type:"Feature",properties:{id:i+1,line:p.line,elevation_m:p.elev},geometry:{type:"Point",coordinates:p.elev===null?[p.lon,p.lat]:[p.lon,p.lat,p.elev]}}))}));
+$("csv").onclick=()=>save("greeting_points.csv","id,line,lat,lon,elevation_m\n"+pts.map((p,i)=>[i+1,p.line,p.lat,p.lon,p.elev??""].join(",")).join("\n"));
+</script>
+<canvas id="sky" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"></canvas>
+<script>
+(()=>{
+const c=document.getElementById("sky"),g=c.getContext("2d");
+let W,H;
+function size(){W=c.width=innerWidth;H=c.height=innerHeight}
+size();addEventListener("resize",size);
+const snow=Array.from({length:180},()=>({x:Math.random(),y:Math.random(),s:3+Math.floor(Math.random()*3)*2,v:.0005+Math.random()*.0012,f:Math.random()*7}));
+// ซานต้าทรงบล็อก: ลูกบาศก์แต่ละก้อนมีด้านหน้า ด้านบน และด้านข้าง
+function box(x,y,w,h,col){
+  const d=3;
+  g.fillStyle=col;g.fillRect(x,y,w,h);
+  g.beginPath();g.moveTo(x,y);g.lineTo(x+d,y-d);g.lineTo(x+w+d,y-d);g.lineTo(x+w,y);
+  g.fill();g.fillStyle="rgba(255,255,255,.3)";g.fill();
+  g.beginPath();g.moveTo(x+w,y);g.lineTo(x+w+d,y-d);g.lineTo(x+w+d,y+h-d);g.lineTo(x+w,y+h);
+  g.fillStyle=col;g.fill();g.fillStyle="rgba(0,0,0,.25)";g.fill();
+}
+const R="#d62839",S="#f2bd92",WH="#f7fbff",K="#22252b";
+function santa(t){
+  const swing=Math.sin(t/250)*3;
+  box(-9,26,7,12+swing/2,K);box(2,26,7,12-swing/2,K);
+  box(-23,4+swing,8,16,R);box(-23,20+swing,8,6,S);
+  box(-13,2,26,24,R);box(-13,18,26,4,K);box(-4,17,8,6,"#ffd166");
+  box(15,4-swing,8,16,R);box(15,20-swing,8,6,S);
+  box(-15,-24,30,26,S);
+  box(-9,-15,5,5,K);box(4,-15,5,5,K);
+  box(-13,-9,5,4,"#ff8fa3");box(8,-9,5,4,"#ff8fa3");
+  box(-15,-5,30,9,WH);box(-8,4,16,6,WH);box(-3,-9,6,5,"#e89a7a");
+  box(-17,-28,34,7,WH);box(-13,-38,26,10,R);box(-5,-45,18,8,R);box(11,-44,8,8,WH);
+}
+const santas=[[.82,.22,1.3,0],[.12,.72,1,2],[.88,.68,.9,4],[.62,.1,.7,1]];
+const BR="#9a6335",DB="#5c3a1e",G1="#1f7a4d",G2="#2a9d5f";
+function deer(t,nose){
+  const a=Math.sin(t/120)*5;
+  box(-16,8,5,14+a,DB);box(-6,8,5,14-a,DB);box(6,8,5,14-a,DB);box(14,8,5,14+a,DB);
+  box(-18,-6,38,16,BR);box(-22,-8,6,8,WH);
+  box(14,-22,9,20,BR);box(14,-32,20,15,BR);
+  box(28,-26,4,4,K);box(33,-23,6,6,nose?R:K);
+  box(16,-44,4,12,DB);box(8,-44,10,4,DB);box(8,-50,4,8,DB);
+  box(26,-42,4,10,DB);box(28,-42,10,4,DB);box(35,-49,4,9,DB);
+}
+function sleigh(t){
+  const x=(t/14000%1)*(W+520)-260,y=H*.36+Math.sin(t/900)*30;
+  g.save();g.translate(x,y);g.scale(Math.min(1,W/800+.3),Math.min(1,W/800+.3));
+  g.strokeStyle="#ffd166";g.lineWidth=2;g.beginPath();g.moveTo(-95,0);g.lineTo(100,-6);g.stroke();
+  g.save();g.translate(-120,-18);g.scale(.8,.8);santa(t);g.restore();
+  box(-150,0,58,22,R);box(-154,-10,10,32,R);box(-150,26,66,5,"#ffd166");box(-172,-18,24,28,"#7b4b94");
+  [-30,45,120].forEach((dx,i)=>{g.save();g.translate(dx,Math.sin(t/200+i*2)*5);deer(t+i*150,i===2);g.restore()});
+  g.restore();
+}
+function tree(x,y,k,t){
+  g.save();g.translate(x,y);g.scale(k,k);
+  box(-8,-18,16,18,DB);
+  [[80,-34],[66,-48],[72,-62],[52,-76],[58,-90],[36,-104],[40,-118],[20,-132]].forEach(([w,yy],i)=>box(-w/2,yy,w,15,i%2?G2:G1));
+  [[-30,-28],[18,-30],[-8,-44],[24,-56],[-28,-58],[4,-72],[-18,-86],[16,-88],[-6,-100],[8,-114],[-8,-126]].forEach(([dx,dy],i)=>{
+    const on=Math.floor(t/350+i)%3;
+    box(dx,dy,6,6,["#ffd166","#ef476f","#4cc9f0"][on]);
+  });
+  box(-7,-148,14,14,"#ffd166");box(-3,-156,6,6,"#fff3b0");
+  g.restore();
+}
+// กล่องของขวัญหน้ายิ้ม
+function gift(x,y,k,col,rib,tilt){
+  g.save();g.translate(x,y);g.rotate(tilt);g.scale(k,k);
+  box(-16,-28,32,28,col);box(-19,-36,38,9,col);
+  box(-4,-36,8,36,rib);box(-14,-45,12,9,rib);box(2,-45,12,9,rib);box(-4,-41,8,6,rib);
+  box(-11,-19,4,5,K);box(7,-19,4,5,K);
+  box(-14,-12,5,3,"#ff8fa3");box(9,-12,5,3,"#ff8fa3");box(-3,-10,6,3,K);
+  g.restore();
+}
+const GIFTS=[["#ef476f","#ffd166"],["#4cc9f0","#f7fbff"],["#2a9d5f","#ef476f"],["#b388eb","#ffd166"],["#ff9f1c","#2ec4b6"]];
+function gifts(t){
+  const k=Math.min(1,W/900+.25);
+  // วางใต้ต้นไม้ เด้งเบา ๆ
+  [.09,.18,.81,.91].forEach((x,i)=>gift(x*W,H-20-Math.abs(Math.sin(t/450+i*1.7))*10,k*.9,...GIFTS[i],0));
+  // ลอยขึ้นฟ้า
+  [.24,.5,.74].forEach((x,i)=>{
+    const y=H+60-((t/16000+i/3)%1)*(H+140);
+    gift(x*W+Math.sin(t/1100+i*2)*30,y,k*.75,...GIFTS[(i+2)%5],Math.sin(t/700+i)*.2);
+  });
+}
+// พลุ: พุ่งขึ้นแล้วแตกเป็นทรงกลม วงแหวนซ้อน หัวใจ หรือดาว
+const rnd=n=>{const v=Math.sin(n*127.1)*43758.5453;return v-Math.floor(v)};
+function fireworks(t){
+  const P=3200,SLOTS=7,UP=900,LIFE=2200;
+  g.save();g.globalCompositeOperation="lighter";g.lineCap="round";
+  for(let s=0;s<SLOTS;s++){
+    const tt=t+s*P/SLOTS,cyc=Math.floor(tt/P),age=tt%P,id=cyc*SLOTS+s;
+    const x=(((cyc+s)%2?.79:.05)+.16*rnd(id+1))*W,y=(.1+.4*rnd(id+2))*H,hue=rnd(id+3)*360;
+    if(age<UP){
+      const at=a=>H-(H-y)*(1-(1-Math.max(0,a)/UP)**2);
+      g.strokeStyle=`hsl(${hue},100%,80%)`;g.lineWidth=3;
+      g.beginPath();g.moveTo(x,at(age-120));g.lineTo(x,at(age));g.stroke();
+      continue;
+    }
+    const a=(age-UP)/LIFE;
+    if(a>1)continue;
+    const R=Math.min(W,H)*(.12+.08*rnd(id+4)),shape=Math.floor(rnd(id+5)*4),N=110;
+    if(a<.18){ // แสงวาบตอนแตก
+      const gr=g.createRadialGradient(x,y,0,x,y,R);
+      gr.addColorStop(0,`hsla(${hue},100%,85%,${.6*(1-a/.18)})`);gr.addColorStop(1,"transparent");
+      g.fillStyle=gr;g.fillRect(x-R,y-R,R*2,R*2);
+    }
+    const pos=(i,u)=>{
+      const th=i/N*Math.PI*2,q=1-(1-u)**3,fall=u*u*R*.45;
+      let dx,dy,m=1;
+      if(shape===0){m=.25+.75*Math.sqrt(rnd(id+i*3.7))}
+      if(shape===1){m=i%2?1:.55}
+      if(shape===3){m=.55+.45*Math.abs(Math.cos(th*2.5))**3}
+      if(shape===2){dx=Math.sin(th)**3;dy=-(13*Math.cos(th)-5*Math.cos(2*th)-2*Math.cos(3*th)-Math.cos(4*th))/16}
+      else{dx=Math.cos(th);dy=Math.sin(th)}
+      return [x+dx*R*m*q,y+dy*R*m*q+fall];
+    };
+    const fade=Math.min(1,(1-a)*1.6);
+    for(let i=0;i<N;i++){
+      const [x1,y1]=pos(i,Math.max(0,a-.09)),[x2,y2]=pos(i,a);
+      const h=hue+(i%3)*(shape===1?70:22);
+      g.strokeStyle=`hsla(${h},100%,62%,${fade})`;g.lineWidth=2.5*(1-a*.5);
+      g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke();
+      if(a<.55||Math.sin(t/60+i*5)>0){ // หัวประกายกะพริบช่วงปลาย
+        g.fillStyle=`hsla(${h},100%,90%,${fade})`;g.fillRect(x2-1.5,y2-1.5,3,3);
+      }
+    }
+  }
+  g.restore();
+}
+function trees(t){
+  const k=Math.min(1,W/900+.25);
+  [[.05,1],[.14,.65],[.86,.7],[.95,1.1]].forEach(([x,m])=>tree(x*W,H-22,k*m,t));
+}
+let vt=0,prev=0;
+function draw(now){
+  if(!window.paused)vt+=now-prev;
+  prev=now;
+  if(window.paused){requestAnimationFrame(draw);return}
+  const t=vt;
+  g.clearRect(0,0,W,H);
+  fireworks(t);trees(t);gifts(t);sleigh(t);
+  g.fillStyle="rgba(255,255,255,.9)";
+  for(const f of snow){
+    const y=(f.y+t*f.v/10)%1*H,x=f.x*W+Math.sin(t/900+f.f)*18;
+    g.fillRect(x,y,f.s,f.s);
+  }
+  for(const [x,y,k,ph] of santas){
+    g.save();
+    g.translate(x*W+Math.sin(t/2200+ph)*40,y*H+Math.sin(t/800+ph)*16);
+    g.rotate(Math.sin(t/1300+ph)*.12);
+    const sc=k*Math.min(1,W/800+.3);g.scale(sc,sc);
+    santa(t+ph*300);g.restore();
+  }
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+})();
+</script>
+<script>
+// เพลงคริสต์มาสดั้งเดิม (สาธารณสมบัติ) สังเคราะห์เสียงกระดิ่งด้วย Web Audio
+(()=>{
+// คู่ "โน้ต MIDI:จำนวนจังหวะ"
+const SONG=("62:1 67:1 67:.5 69:.5 67:.5 66:.5 64:1 64:1 64:1 69:1 69:.5 71:.5 69:.5 67:.5 66:1 62:1 62:1 71:1 71:.5 72:.5 71:.5 69:.5 67:1 64:1 62:.5 62:.5 64:1 69:1 66:1 67:2 "+
+"71:1 71:1 71:2 71:1 71:1 71:2 71:1 74:1 67:1.5 69:.5 71:4 72:1 72:1 72:1.5 72:.5 72:1 71:1 71:1 71:.5 71:.5 71:1 69:1 69:1 71:1 69:2 74:2 "+
+"71:1 71:1 71:2 71:1 71:1 71:2 71:1 74:1 67:1.5 69:.5 71:4 72:1 72:1 72:1.5 72:.5 72:1 71:1 71:1 71:.5 71:.5 74:1 74:1 72:1 69:1 67:4").split(" ").map(n=>n.split(":").map(Number));
+const BEAT=.36,btn=document.getElementById("snd");
+let ac,out,verb,noise,next=0,i=0,on=false;
+// คอร์ด "ชื่อ:จำนวนจังหวะ" เรียงตามทำนอง
+const CH={G:[55,59,62],C:[55,60,64],A:[57,61,64],D:[54,57,62],B:[54,59,63],E:[55,59,64]};
+const JB="G:4 G:4 G:4 G:4 C:4 G:4 ";
+const PROG=("-:1 G:3 C:3 A:3 D:3 B:3 E:3 D:3 G:2 "+JB+"A:4 D:4 "+JB+"D:4 G:4").split(" ").map(x=>x.split(":"));
+// จัดทุกเสียงลงตารางจังหวะเดียวกัน
+const EV=[];let pos=0;
+SONG.forEach(([m,d])=>{EV.push([pos,"mel",m+12,d]);pos+=d});
+const TOTAL=pos+3;pos=0;
+PROG.forEach(([c,d])=>{
+  d=+d;
+  if(CH[c]){
+    CH[c].forEach(m=>EV.push([pos,"pad",m,d]));
+    for(let k=0;k<d;k++)EV.push([pos+k,"bass",CH[c][k%2?2:0]-(c==="G"||c==="C"?12:12),.9]);
+  }
+  pos+=d;
+});
+for(let k=1;k<TOTAL-3;k+=.5)EV.push([k,"jingle",0,k%1?.4:1]);
+EV.sort((x,y)=>x[0]-y[0]);
+const hz=m=>440*2**((m-69)/12);
+function tone(type,f,at,att,len,vol,wet){
+  const o=ac.createOscillator(),a=ac.createGain();
+  o.type=type;o.frequency.value=f;
+  a.gain.setValueAtTime(0,at);a.gain.linearRampToValueAtTime(vol,at+att);
+  a.gain.exponentialRampToValueAtTime(.001,at+len);
+  o.connect(a);a.connect(out);if(wet)a.connect(verb);
+  o.start(at);o.stop(at+len+.05);
+}
+function play([,kind,m,d],at){
+  const len=d*BEAT;
+  if(kind==="mel"){ // เสียงเซเลสตา
+    tone("triangle",hz(m),at,.008,len+.7,.32,true);
+    tone("sine",hz(m)*2,at,.005,len+.3,.12,true);
+    tone("sine",hz(m)*4.02,at,.003,.25,.05,true);
+  }else if(kind==="pad"){
+    [-1,1].forEach(k=>tone("triangle",hz(m)*(1+k*.003),at,.15,len+.3,.045,true));
+  }else if(kind==="bass"){
+    tone("sine",hz(m),at,.02,len+.15,.22,false);
+  }else{ // กระดิ่งเลื่อนหิมะ
+    const src=ac.createBufferSource(),hp=ac.createBiquadFilter(),a=ac.createGain();
+    src.buffer=noise;hp.type="bandpass";hp.frequency.value=8000;hp.Q.value=2;
+    a.gain.setValueAtTime(.12*d,at);a.gain.exponentialRampToValueAtTime(.001,at+.12);
+    src.connect(hp).connect(a).connect(out);src.start(at);src.stop(at+.15);
+  }
+}
+let loopAt=0;
+function schedule(){
+  while(loopAt+EV[i][0]*BEAT<ac.currentTime+.6){
+    play(EV[i],loopAt+EV[i][0]*BEAT);
+    if(++i===EV.length){i=0;loopAt+=TOTAL*BEAT}
+  }
+}
+function init(){
+  ac=new AudioContext();
+  const comp=ac.createDynamicsCompressor();comp.connect(ac.destination);
+  out=ac.createGain();out.gain.value=.55;out.connect(comp);
+  const sr=ac.sampleRate,ir=ac.createBuffer(2,sr*2.2,sr);
+  for(let c=0;c<2;c++){const d=ir.getChannelData(c);for(let k=0;k<d.length;k++)d[k]=(Math.random()*2-1)*(1-k/d.length)**3}
+  verb=ac.createConvolver();verb.buffer=ir;
+  const wet=ac.createGain();wet.gain.value=.35;verb.connect(wet).connect(out);
+  noise=ac.createBuffer(1,sr*.2,sr);
+  const n=noise.getChannelData(0);for(let k=0;k<n.length;k++)n[k]=Math.random()*2-1;
+  loopAt=ac.currentTime+.1;setInterval(()=>on&&schedule(),100);
+}
+function set(v){
+  on=v;
+  if(v){
+    if(!ac)init();
+    ac.resume();
+  }else if(ac)ac.suspend();
+  btn.textContent=v?"🔇 Music Off":"🎵 Music On";
+}
+btn.onclick=()=>set(!on);
+// เปิดเพลงทันที ถ้าเบราว์เซอร์บล็อกเสียง จะเริ่มเมื่อแตะหรือกดครั้งแรก
+set(true);
+function unlock(e){
+  if(!on||ac.state==="running")return;
+  ac.resume();
+  if(e.target===btn)e.stopPropagation(); // ไม่ให้คลิกแรกที่ปุ่มกลายเป็นการปิดเพลง
+}
+["click","keydown","touchend"].forEach(n=>addEventListener(n,unlock,true));
+let was=false;
+document.getElementById("stop").addEventListener("click",()=>{if(on){was=true;set(false)}});
+document.getElementById("run").addEventListener("click",()=>{if(was){was=false;set(true)}});
+})();
+</script>
+<dialog id="dlg">
+  <b>เพิ่มคำอวยพรและภาพความทรงจำ</b>
+  <input id="who" maxlength="40" placeholder="ชื่อของคุณ">
+  <textarea id="txt" rows="4" maxlength="500" placeholder="คำอวยพร"></textarea>
+  <input id="pic" type="file" accept="image/*" multiple>
+  <div id="err"></div>
+  <button id="save">บันทึก</button> <button id="cancel">ยกเลิก</button>
+</dialog>
+<script>
+// คำอวยพรและภาพ เก็บใน IndexedDB ของเบราว์เซอร์เครื่องนี้
+window.mem={};
+const q=id=>document.getElementById(id);
+let db,target=0;
+const redraw=()=>{const src=map.getSource("pts");if(src)src.setData(data(stopped||performance.now()))};
+try{
+  const r=indexedDB.open("greeting_memories",1);
+  r.onupgradeneeded=()=>r.result.createObjectStore("m");
+  r.onsuccess=()=>{db=r.result;
+    db.transaction("m").objectStore("m").openCursor().onsuccess=e=>{const c=e.target.result;if(c){mem[c.key]=c.value;c.continue()}else redraw()};
+  };
+}catch(e){console.warn(e)}
+function store(i,list){
+  return new Promise((ok,no)=>{
+    if(!db)return no();
+    const t=db.transaction("m","readwrite");
+    list.length?t.objectStore("m").put(list,i):t.objectStore("m").delete(i);
+    t.oncomplete=()=>{list.length?mem[i]=list:delete mem[i];redraw();ok()};
+    t.onerror=t.onabort=no;
+  });
+}
+async function shrink(file){
+  const b=await createImageBitmap(file),k=Math.min(1,1280/Math.max(b.width,b.height));
+  const c=document.createElement("canvas");c.width=b.width*k;c.height=b.height*k;
+  c.getContext("2d").drawImage(b,0,0,c.width,c.height);
+  return c.toDataURL("image/jpeg",.82);
+}
+function openForm(i){target=i;q("err").textContent="";q("dlg").showModal()}
+function add(el,tag,text){const n=el.appendChild(document.createElement(tag));if(text)n.textContent=text;return n}
+function decorate(el,i,pop){
+  (mem[i]||[]).forEach((m,k)=>{
+    const d=add(el,"div");d.className="msg";
+    add(d,"b",m.who);add(d,"div",m.text);
+    m.imgs.forEach(u=>add(d,"img").src=u);
+    add(d,"button","ลบ").onclick=()=>store(i,mem[i].filter((_,j)=>j!==k)).then(()=>pop.remove());
+  });
+  add(el,"button","📷 เพิ่มที่บล็อกนี้").onclick=()=>{pop.remove();openForm(i)};
+}
+q("add").onclick=()=>{
+  const free=pts.map((_,i)=>i).filter(i=>!mem[i]);
+  openForm(free[Math.floor(Math.random()*free.length)]||0);
+};
+q("cancel").onclick=()=>q("dlg").close();
+q("save").onclick=async()=>{
+  const who=q("who").value.trim(),text=q("txt").value.trim(),files=[...q("pic").files];
+  if(!text&&!files.length){q("err").textContent="กรุณาใส่ข้อความหรือรูปภาพ";return}
+  q("err").textContent="กำลังบันทึก…";
+  try{
+    const imgs=await Promise.all(files.map(shrink));
+    await store(target,[...(mem[target]||[]),{who,text,imgs}]);
+  }catch(e){q("err").textContent="บันทึกไม่ได้ ลองใช้รูป JPG หรือ PNG หรือตรวจสอบพื้นที่ว่างของเครื่อง";return}
+  q("txt").value="";q("pic").value="";q("dlg").close();
+  map.flyTo({center:[pts[target].lon,pts[target].lat],zoom:7.5});
+  openCard(target);
+};
+</script>
+</body>
+</html>
